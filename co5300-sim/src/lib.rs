@@ -214,6 +214,7 @@ impl Co5300Model {
         Self {
             width,
             height,
+            // u16 x u16 < 2^32, so this never saturates where `usize` has 32 bits or more.
             memory: vec![0; usize::from(width).saturating_mul(usize::from(height))],
             state: State::default(),
             protocol: Protocol::DcPin,
