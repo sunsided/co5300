@@ -5,6 +5,8 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/sunsided/co5300/compare/v0.1.0...v0.2.0) - 2026-12-05
+
 ### Changed
 
 - [**breaking**] `Co5300::write_register` (and its async twin) is replaced by
