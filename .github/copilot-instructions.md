@@ -3,7 +3,7 @@
 This is a Rust project with strict conventions. Path-specific rules are in
 `.github/instructions/*.instructions.md`.
 
-- Run the checks through the Taskfile. `task ci` mirrors CI. `task lint`, `task test` and
+- Run the checks through the Taskfile. `task ci` mirrors CI, except coverage and semver. `task lint`, `task test` and
   `task doc` are the common entry points.
 - Every item has a doc comment. This includes private items. Do not use `mod.rs` files
   (use `foo.rs` plus `foo/`). Do not use `// ----` separator comments. Split the file into
