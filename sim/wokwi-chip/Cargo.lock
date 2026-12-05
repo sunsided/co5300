@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "co5300-commands"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bitfield-struct",
  "hardware-commands",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "co5300-sim"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "co5300-commands",
  "fake-bus",
