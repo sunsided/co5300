@@ -113,6 +113,11 @@
 // Enables the `doc_cfg` feature when the `docsrs` configuration attribute is defined.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+/// Doctests for the code examples in README.md (not part of the API).
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme_doctests {}
+
 #[cfg(feature = "async")]
 #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
 pub mod asynch;
@@ -123,15 +128,17 @@ pub mod graphics;
 mod interface;
 pub mod panel;
 pub mod qspi;
+#[cfg(kani)]
+mod verification;
 
 #[cfg(feature = "async")]
 pub use interface::AsyncInterface;
 pub use interface::{FramedSpiInterface, Interface, SpiError, SpiInterface};
 
 pub use blocking::{Co5300, reset};
-pub use co5300_registers as registers;
-pub use co5300_registers::{
-    AclMode, AddressRange, Command, CtrlDisplay, EnhancementLevel, Madctl, PixelFormat,
+pub use co5300_commands as commands;
+pub use co5300_commands::{
+    AclMode, AddressRange, CtrlDisplay, EnhancementLevel, Madctl, Opcode, PixelFormat,
 };
 
 /// A panel-specific command: the command code and its parameter bytes.
@@ -210,6 +217,7 @@ pub struct Config {
 
 impl Config {
     /// A `width` × `height` panel at frame memory origin, RGB565, full brightness.
+    #[must_use]
     pub const fn new(width: u16, height: u16) -> Self {
         Self {
             width,
@@ -222,6 +230,7 @@ impl Config {
     }
 
     /// Sets the frame memory position of the visible area.
+    #[must_use]
     pub const fn with_offset(mut self, column: u16, row: u16) -> Self {
         self.column_offset = column;
         self.row_offset = row;
@@ -229,12 +238,14 @@ impl Config {
     }
 
     /// Sets the pixel format `init` selects.
+    #[must_use]
     pub const fn with_pixel_format(mut self, format: PixelFormat) -> Self {
         self.pixel_format = format;
         self
     }
 
     /// Sets the brightness `init` selects.
+    #[must_use]
     pub const fn with_brightness(mut self, brightness: u8) -> Self {
         self.brightness = brightness;
         self
@@ -242,6 +253,7 @@ impl Config {
 
     /// Converts a window in display coordinates into frame memory ranges, checking bounds
     /// and the 2-pixel alignment.
+    #[must_use]
     pub const fn window(
         &self,
         x: u16,
@@ -249,23 +261,39 @@ impl Config {
         width: u16,
         height: u16,
     ) -> Option<(AddressRange, AddressRange)> {
-        if width == 0
-            || height == 0
-            || x as u32 + width as u32 > self.width as u32
-            || y as u32 + height as u32 > self.height as u32
-        {
+        let (Some(columns), Some(rows)) = (
+            Self::range(x, width, self.width, self.column_offset),
+            Self::range(y, height, self.height, self.row_offset),
+        ) else {
             return None;
-        }
-
-        let x = x + self.column_offset;
-        let y = y + self.row_offset;
-        let columns = AddressRange::new(x, x + width - 1);
-        let rows = AddressRange::new(y, y + height - 1);
+        };
 
         if columns.is_valid() && rows.is_valid() {
             Some((columns, rows))
         } else {
             None
+        }
+    }
+
+    /// Converts `length` display lines from `start` into a frame memory range, or `None` if
+    /// the lines are empty, leave the `visible` lines, or the `offset` moves them past
+    /// `u16::MAX`.
+    const fn range(start: u16, length: u16, visible: u16, offset: u16) -> Option<AddressRange> {
+        let (Some(end), Some(first), Some(span)) = (
+            start.checked_add(length),
+            start.checked_add(offset),
+            length.checked_sub(1),
+        ) else {
+            return None;
+        };
+
+        if end > visible {
+            return None;
+        }
+
+        match first.checked_add(span) {
+            Some(last) => Some(AddressRange::new(first, last)),
+            None => None,
         }
     }
 }

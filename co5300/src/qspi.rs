@@ -41,7 +41,7 @@
 //! )?;
 //! ```
 
-use co5300_registers::{QspiInstruction, qspi_address};
+use co5300_commands::{QspiInstruction, qspi_address};
 
 /// The number of data lines used in a phase of a transfer.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -87,6 +87,7 @@ pub struct Frame {
 
 impl Frame {
     /// A command write (`02h`): instruction, address and parameters on one line.
+    #[must_use]
     pub const fn command(command: u8) -> Self {
         Self {
             instruction: QspiInstruction::Write.code(),
@@ -98,6 +99,7 @@ impl Frame {
 
     /// A command read (`03h`): instruction and address on one line; the chip answers on
     /// `SIO0` (section 5.2.3).
+    #[must_use]
     pub const fn read(command: u8) -> Self {
         Self {
             instruction: QspiInstruction::Read.code(),
@@ -106,6 +108,7 @@ impl Frame {
     }
 
     /// A pixel write with a memory write command, `RAMWR` (2Ch) or `RAMWRC` (3Ch).
+    #[must_use]
     pub const fn pixels(command: u8, mode: PixelMode) -> Self {
         let (instruction, address_lines, data_lines) = match mode {
             PixelMode::Single => (QspiInstruction::Write, Lines::Single, Lines::Single),
@@ -133,14 +136,17 @@ impl Frame {
 
     /// The instruction and address as four bytes, MSB first. For a [`Lines::Single`]
     /// address, this is exactly what goes on `SIO0` before the data.
+    #[must_use]
     pub const fn header(&self) -> [u8; 4] {
         let [_, a2, a1, a0] = self.address.to_be_bytes();
         [self.instruction, a2, a1, a0]
     }
 
     /// The command code carried in the address.
+    #[must_use]
     pub const fn command_code(&self) -> u8 {
-        (self.address >> 8) as u8
+        let [_, _, command, _] = self.address.to_be_bytes();
+        command
     }
 }
 

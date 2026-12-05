@@ -42,8 +42,8 @@
 //! neighbouring pixels up to the next 2 × 2 boundary. Single pixels from
 //! [`draw_iter`](DrawTarget::draw_iter) become 2 × 2 blocks.
 
-use crate::{Co5300, Command, Error, Interface, PixelFormat};
-use co5300_registers::AddressRange;
+use crate::{Co5300, Error, Interface, PixelFormat};
+use co5300_commands::{AddressRange, ColumnAddress, RowAddress};
 use embedded_graphics_core::Pixel;
 use embedded_graphics_core::draw_target::DrawTarget;
 use embedded_graphics_core::geometry::{Dimensions, OriginDimensions, Size};
@@ -53,16 +53,24 @@ use embedded_graphics_core::primitives::Rectangle;
 
 /// The most columns the chip drives (480 sources, datasheet section 1), plus the alignment
 /// margin.
-const MAX_ROW_PIXELS: usize = 480 + 2;
+const MAX_ROW_PIXELS: usize = 482;
+
+/// One row of RGB565 pixels, two bytes each, MSB first.
+type Row = [[u8; 2]; MAX_ROW_PIXELS];
 
 /// A clipped area, in display coordinates, and its aligned window in frame memory.
 struct Plan {
-    /// The drawn area, clipped to the display (inclusive corners).
+    /// The left edge of the drawn area, clipped to the display.
     x0: i32,
+    /// The top edge of the drawn area, clipped to the display.
     y0: i32,
+    /// The right edge of the drawn area, inclusive, clipped to the display.
     x1: i32,
+    /// The bottom edge of the drawn area, inclusive, clipped to the display.
     y1: i32,
+    /// The aligned frame memory columns.
     columns: AddressRange,
+    /// The aligned frame memory rows.
     rows: AddressRange,
 }
 
@@ -74,7 +82,14 @@ impl Plan {
 
     /// The display column of the first aligned column.
     fn first_column(&self, column_offset: u16) -> i32 {
-        i32::from(self.columns.start) - i32::from(column_offset)
+        // Both operands are `u16`, so the difference fits an `i32`.
+        i32::from(self.columns.start).saturating_sub(i32::from(column_offset))
+    }
+
+    /// The position of display column `x` in the aligned row, if it is in the row.
+    fn row_index(&self, x: i32, first_column: i32) -> Option<usize> {
+        let index = usize::try_from(x.checked_sub(first_column)?).ok()?;
+        (index < self.row_pixels()).then_some(index)
     }
 }
 
@@ -95,15 +110,15 @@ impl<IFACE: Interface> Co5300<IFACE> {
         // In frame memory coordinates, round the start down and the end up to the grid.
         let column_offset = i32::from(self.config.column_offset);
         let row_offset = i32::from(self.config.row_offset);
-        let align = |start: i32, end: i32| -> Option<AddressRange> {
-            let start = u16::try_from(start & !1).ok()?;
-            let end = u16::try_from(end | 1).ok()?;
+        let align = |start: i32, end: i32, offset: i32| -> Option<AddressRange> {
+            let start = u16::try_from(start.checked_add(offset)? & !1_i32).ok()?;
+            let end = u16::try_from(end.checked_add(offset)? | 1_i32).ok()?;
             let range = AddressRange::new(start, end);
             range.is_valid().then_some(range)
         };
 
-        let columns = align(x0 + column_offset, x1 + column_offset).ok_or(Error::InvalidWindow)?;
-        let rows = align(y0 + row_offset, y1 + row_offset).ok_or(Error::InvalidWindow)?;
+        let columns = align(x0, x1, column_offset).ok_or(Error::InvalidWindow)?;
+        let rows = align(y0, y1, row_offset).ok_or(Error::InvalidWindow)?;
 
         if usize::from(columns.len()) > MAX_ROW_PIXELS {
             return Err(Error::InvalidWindow);
@@ -121,8 +136,8 @@ impl<IFACE: Interface> Co5300<IFACE> {
 
     /// Sets the window of a plan, in frame memory coordinates.
     fn set_plan_window(&mut self, plan: &Plan) -> Result<(), Error<IFACE::Error>> {
-        self.write_command(Command::CASET.code(), &plan.columns.to_params())?;
-        self.write_command(Command::RASET.code(), &plan.rows.to_params())
+        self.send(&ColumnAddress(plan.columns))?;
+        self.send(&RowAddress(plan.rows))
     }
 
     /// Sends a row, as the first memory write or a continuation.
@@ -137,13 +152,45 @@ impl<IFACE: Interface> Co5300<IFACE> {
     /// How often the row at display line `y` is sent: once, plus once more for each
     /// alignment margin it fills.
     fn repeats(&self, plan: &Plan, y: i32) -> usize {
+        // Frame memory rows are `u16` and display rows are clipped to the `u16` height, so
+        // the comparisons happen in display rows and cannot overflow.
         let row_offset = i32::from(self.config.row_offset);
-        let top_margin = i32::from(plan.rows.start) < plan.y0 + row_offset;
-        let bottom_margin = i32::from(plan.rows.end) > plan.y1 + row_offset;
-        1 + usize::from(y == plan.y0 && top_margin) + usize::from(y == plan.y1 && bottom_margin)
+        let top_margin = i32::from(plan.rows.start).saturating_sub(row_offset) < plan.y0;
+        let bottom_margin = i32::from(plan.rows.end).saturating_sub(row_offset) > plan.y1;
+        let margins = usize::from(y == plan.y0 && top_margin)
+            .saturating_add(usize::from(y == plan.y1 && bottom_margin));
+        margins.saturating_add(1)
+    }
+
+    /// Sends the first `pixels` of `row` `count` times.
+    fn send_rows(
+        &mut self,
+        row: &Row,
+        pixels: usize,
+        count: usize,
+        first: &mut bool,
+    ) -> Result<(), Error<IFACE::Error>> {
+        let row = row
+            .get(..pixels)
+            .ok_or(Error::InvalidWindow)?
+            .as_flattened();
+        for _ in 0..count {
+            self.send_row(row, first)?;
+        }
+
+        Ok(())
     }
 }
 
+/// Copies the pixel at `from` to `to` within `row`; positions outside the row are ignored.
+fn repeat_pixel(row: &mut Row, from: Option<usize>, to: usize) {
+    let pixel = from.and_then(|from| row.get(from).copied());
+    if let (Some(pixel), Some(target)) = (pixel, row.get_mut(to)) {
+        *target = pixel;
+    }
+}
+
+/// Encodes a color as the two RGB565 bytes the chip expects, MSB first.
 fn to_bytes(color: Rgb565) -> [u8; 2] {
     RawU16::from(color).into_inner().to_be_bytes()
 }
@@ -178,10 +225,10 @@ impl<IFACE: Interface> DrawTarget for Co5300<IFACE> {
         };
         self.set_plan_window(&plan)?;
 
-        let mut row = [0u8; 2 * MAX_ROW_PIXELS];
+        let mut row: Row = [[0; 2]; MAX_ROW_PIXELS];
         let row_pixels = plan.row_pixels();
         let first_column = plan.first_column(self.config.column_offset);
-        let width = area.size.width as usize;
+        let width = usize::try_from(area.size.width).unwrap_or(usize::MAX);
         let mut colors = colors.into_iter();
         let mut first = true;
 
@@ -192,23 +239,23 @@ impl<IFACE: Interface> DrawTarget for Co5300<IFACE> {
             }
 
             for (x, color) in area.columns().zip(colors.by_ref().take(width)) {
-                if x < plan.x0 || x > plan.x1 {
-                    continue;
+                let slot = (plan.x0..=plan.x1)
+                    .contains(&x)
+                    .then(|| plan.row_index(x, first_column))
+                    .flatten()
+                    .and_then(|i| row.get_mut(i));
+                if let Some(slot) = slot {
+                    *slot = to_bytes(color);
                 }
-
-                let i = (x - first_column) as usize;
-                row[2 * i..2 * i + 2].copy_from_slice(&to_bytes(color));
             }
 
             // Repeat the edge pixels into the alignment margins.
-            let left = (plan.x0 - first_column) as usize;
-            let right = (plan.x1 - first_column) as usize;
-            row.copy_within(2 * left..2 * left + 2, 0);
-            row.copy_within(2 * right..2 * right + 2, 2 * (row_pixels - 1));
+            repeat_pixel(&mut row, plan.row_index(plan.x0, first_column), 0);
+            let last = row_pixels.saturating_sub(1);
+            repeat_pixel(&mut row, plan.row_index(plan.x1, first_column), last);
 
-            for _ in 0..self.repeats(&plan, y) {
-                self.send_row(&row[..2 * row_pixels], &mut first)?;
-            }
+            let repeats = self.repeats(&plan, y);
+            self.send_rows(&row, row_pixels, repeats, &mut first)?;
         }
 
         Ok(())
@@ -220,19 +267,10 @@ impl<IFACE: Interface> DrawTarget for Co5300<IFACE> {
         };
         self.set_plan_window(&plan)?;
 
-        let mut row = [0u8; 2 * MAX_ROW_PIXELS];
-        let bytes = to_bytes(color);
-        let row_pixels = plan.row_pixels();
-        for pixel in row[..2 * row_pixels].chunks_exact_mut(2) {
-            pixel.copy_from_slice(&bytes);
-        }
-
+        let row: Row = [to_bytes(color); MAX_ROW_PIXELS];
         let mut first = true;
-        for _ in 0..plan.rows.len() {
-            self.send_row(&row[..2 * row_pixels], &mut first)?;
-        }
-
-        Ok(())
+        let rows = usize::from(plan.rows.len());
+        self.send_rows(&row, plan.row_pixels(), rows, &mut first)
     }
 
     fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {

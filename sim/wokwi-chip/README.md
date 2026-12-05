@@ -1,6 +1,6 @@
 # CO5300 Wokwi custom chip
 
-Wraps the [`co5300-sim`](../../co5300-sim) command-level model into a
+Wraps the [`co5300-sim`](https://github.com/sunsided/co5300/tree/main/co5300-sim) command-level model into a
 [Wokwi custom chip](https://docs.wokwi.com/chips-api/getting-started) with a frame buffer,
 so it can stand in for a CO5300 AMOLED panel in Wokwi projects.
 

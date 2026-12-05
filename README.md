@@ -1,7 +1,9 @@
 # Chipone CO5300 AMOLED Display Controller
 
-[![Build Status](https://github.com/sunsided/co5300/workflows/Rust/badge.svg)](https://github.com/sunsided/co5300/actions)
+[![CI](https://github.com/sunsided/co5300/actions/workflows/ci.yml/badge.svg)](https://github.com/sunsided/co5300/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/sunsided/co5300/graph/badge.svg)](https://codecov.io/gh/sunsided/co5300)
+[![License](https://img.shields.io/badge/license-EUPL--1.2%20OR%20MIT%20OR%20Apache--2.0-blue)](#license)
+[![Safety Dance](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/rust-secure-code/safety-dance/)
 
 > Platform-agnostic Rust support for the Chipone CO5300 AMOLED display controller, over
 > SPI, Quad-SPI or MIPI-DSI.
@@ -11,9 +13,9 @@
 
 | Crate                                  | Description                                                          |
 |----------------------------------------|----------------------------------------------------------------------|
-| [`co5300-registers`](co5300-registers) | A typed map of the CO5300's commands and parameters.                 |
-| [`co5300`](co5300)                     | A transport-agnostic driver (blocking and async), `embedded-graphics` target. |
-| [`co5300-sim`](co5300-sim)             | A command-level model with a frame memory for tests and emulation.   |
+| [`co5300-commands`](https://github.com/sunsided/co5300/tree/main/co5300-commands) | A typed map of the CO5300's commands and parameters.                 |
+| [`co5300`](https://github.com/sunsided/co5300/tree/main/co5300)                     | A transport-agnostic driver (blocking and async), `embedded-graphics` target. |
+| [`co5300-sim`](https://github.com/sunsided/co5300/tree/main/co5300-sim)             | A command-level model with a frame memory for tests and emulation.   |
 
 Everything follows the Chipone CO5300 datasheet,
 [V0.01](https://files.waveshare.com/wiki/common/Co5300_Datasheet.pdf) (24 July 2023), the
@@ -87,7 +89,7 @@ latest release version written without the tag's `v` (`@v0.1.0` fails to load):
 This works on [wokwi.com](https://wokwi.com), in the Wokwi VS Code extension and with
 `wokwi-cli`; nothing needs to be built.
 
-For a browser demo, [`examples/arduino-esp32c3`](examples/arduino-esp32c3/README.md) has an
+For a browser demo, [`examples/arduino-esp32c3`](https://github.com/sunsided/co5300/blob/main/examples/arduino-esp32c3/README.md) has an
 Arduino sketch and `diagram.json` to paste into a new wokwi.com project.
 
 ### Run the example locally
@@ -99,27 +101,24 @@ Needs [`wokwi-cli`](https://docs.wokwi.com/wokwi-ci/cli-installation) and a
 task wokwi:test
 ```
 
-[`sim/wokwi-chip`](sim/wokwi-chip/README.md) describes building the chip and its pins;
-[`examples/esp32c3`](examples/esp32c3/README.md) the wiring and the scenario.
+[`sim/wokwi-chip`](https://github.com/sunsided/co5300/blob/main/sim/wokwi-chip/README.md) describes building the chip and its pins;
+[`examples/esp32c3`](https://github.com/sunsided/co5300/blob/main/examples/esp32c3/README.md) the wiring and the scenario.
+
+## Contributing
+
+[CONTRIBUTING.md](https://github.com/sunsided/co5300/blob/main/CONTRIBUTING.md) describes the
+setup, the code style and the checks. `task ci` runs the CI checks locally.
 
 ## Releasing
 
-Both crates share one version. From `main`, with the changes listed under
-`## [Unreleased]` in each crate's `CHANGELOG.md`:
-
-```sh
-cargo release <patch|minor|major>            # dry run
-cargo release <patch|minor|major> --execute
-```
-
-This commits `Release X.Y.Z` and pushes the tag `vX.Y.Z`. The tag runs the release workflow,
-which publishes `co5300-registers` and `co5300` to crates.io via
+[release-plz](https://release-plz.dev/) releases both crates with one shared version. Each
+merge to `main` updates a release PR. Its merge tags `vX.Y.Z` (`co5300`) and
+`co5300-commands-vX.Y.Z`, and creates the GitHub Releases. The tags start
+`publish-crates-io.yml`, which publishes to crates.io via
 [trusted publishing](https://crates.io/docs/trusted-publishing) (no API token in the
-repository; versions already on crates.io are skipped, and then no token is requested) and
-then creates a GitHub Release named `X.Y.Z` with the changelog sections as notes.
-
-Each GitHub Release carries the packaged `.crate` files and the Wokwi chip as `chip.zip`,
-all with [build provenance attestations](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations):
+repository). The `co5300` release also starts `wokwi-chip.yml`, which attaches the Wokwi chip
+as `chip.zip` with a
+[build provenance attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations):
 
 ```sh
 gh attestation verify chip.zip -R sunsided/co5300
@@ -135,9 +134,9 @@ Copyright © 2026 Markus Mayer
 
 Triple licensed under your choice of either of:
 
-- European Union Public Licence, Version 1.2, ([LICENSE-EUPL](LICENSE-EUPL)
+- European Union Public Licence, Version 1.2, ([LICENSE-EUPL](https://github.com/sunsided/co5300/blob/main/LICENSE-EUPL)
   or https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12)
-- Apache License, Version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
-- MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+- Apache License, Version 2.0, ([LICENSE-APACHE](https://github.com/sunsided/co5300/blob/main/LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
+- MIT license ([LICENSE-MIT](https://github.com/sunsided/co5300/blob/main/LICENSE-MIT) or http://opensource.org/licenses/MIT)
 
 [cc]: https://contributor-covenant.org

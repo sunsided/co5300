@@ -2,7 +2,7 @@
 
 wokwi.com no longer compiles Rust online, so this demo uses an Arduino sketch. It speaks
 raw 4-wire SPI with a D/C pin to the same CO5300 chip and draws the same test pattern as
-the [Rust example](../esp32c3): four color bars and a red-to-blue gradient. The chip is
+the [Rust example](https://github.com/sunsided/co5300/tree/main/examples/esp32c3): four color bars and a red-to-blue gradient. The chip is
 loaded from this repository's GitHub Release via the `dependencies` entry in
 `diagram.json`.
 
