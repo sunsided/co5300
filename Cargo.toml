@@ -5,7 +5,7 @@ exclude = ["sim/wokwi-chip", "examples"]
 
 [workspace.package]
 # co5300-commands and co5300 release together with one version (release-plz.toml).
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Markus Mayer <widemeadows@gmail.com>"]
 license = "EUPL-1.2 OR MIT OR Apache-2.0"
 repository = "https://github.com/sunsided/co5300"
@@ -22,7 +22,7 @@ embassy-futures = "0.1.2"
 fake-bus = "0.1.0"
 proptest = "1.11.0"
 hardware-commands = "0.1.0"
-co5300-commands = { version = "0.1.0", path = "co5300-commands" }
+co5300-commands = { version = "0.2.0", path = "co5300-commands" }
 # Path only: a dev-dependency without a version is dropped on publish, so the unpublished
 # model never has to be on crates.io.
 co5300-sim = { path = "co5300-sim" }

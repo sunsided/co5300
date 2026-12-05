@@ -5,6 +5,8 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/sunsided/co5300/compare/co5300-commands-v0.1.0...co5300-commands-v0.2.0) - 2026-12-05
+
 Renamed from `co5300-registers`; the history below is the history of `co5300-registers`.
 
 ### Added
