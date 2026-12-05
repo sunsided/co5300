@@ -205,7 +205,8 @@ tasks:
       - sh: cargo semver-checks --version
         msg: "cargo-semver-checks not found - cargo install --locked cargo-semver-checks"
     cmds:
-      - cargo semver-checks --workspace
+      # co5300-commands is not on crates.io yet, so there is no baseline.
+      - cargo semver-checks --workspace --exclude co5300-commands
 
   coverage:
     desc: Coverage report (lcov.info, gitignored; HTML with -- --html)

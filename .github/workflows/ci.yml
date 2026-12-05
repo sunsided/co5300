@@ -311,6 +311,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
+        with:
+          # Not on crates.io yet, so there is no baseline; drop once it is published.
+          exclude: co5300-commands
 
   fuzz:
     name: fuzz targets build
