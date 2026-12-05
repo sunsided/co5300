@@ -20,7 +20,8 @@ tasks:
     desc: Build all fuzz targets
     preconditions: *nightly
     cmds:
-      - cargo +nightly fuzz build
+      # A prebuilt cargo-fuzz defaults to the musl target, where ASan cannot run (as in CI).
+      - cargo +nightly fuzz build --target "$(rustc -vV | sed -n 's/^host:[[:space:]]*//p')"
 
   run:
     desc: "Fuzz one target: task fuzz:run TARGET=name -- <libFuzzer flags>"
