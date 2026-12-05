@@ -32,17 +32,27 @@ pub trait Interface {
     const SPI_RAM_WRITE: bool = false;
 
     /// Sends a command code followed by its parameter bytes (none for most commands).
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport error if the transfer fails.
     fn write_command(&mut self, command: u8, params: &[u8]) -> Result<(), Self::Error>;
 
     /// Sends a memory write command, `RAMWR` (2Ch) or `RAMWRC` (3Ch), followed by pixel data.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport error if the transfer fails.
     fn write_pixels(&mut self, command: u8, data: &[u8]) -> Result<(), Self::Error>;
 }
 
 /// The async twin of [`Interface`].
 #[cfg(feature = "async")]
 #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
-// The trait is meant for single-threaded executors; no `Send` bound on the futures.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "meant for single-threaded executors such as Embassy; no `Send` bound on the futures"
+)]
 pub trait AsyncInterface {
     /// The transport error type.
     type Error;
@@ -80,7 +90,9 @@ pub enum SpiError<S, P> {
 /// bus for SPI mode 0 or 3. Writes are limited to 50 MHz (`TSCYC` ≥ 20 ns, section 6.4).
 #[derive(Debug)]
 pub struct SpiInterface<SPI, DC> {
+    /// The SPI device: bus plus `CSX`.
     spi: SPI,
+    /// The `D/CX` pin: low for the command byte, high for data.
     dc: DC,
 }
 
@@ -156,6 +168,7 @@ where
 /// half-duplex multi-line transfers, see [`qspi`](crate::qspi).
 #[derive(Debug)]
 pub struct FramedSpiInterface<SPI> {
+    /// The SPI device: bus plus `CSX`.
     spi: SPI,
 }
 

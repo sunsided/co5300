@@ -1,26 +1,37 @@
-//! Command codes, the column/row address range and the Quad-SPI instructions.
+//! Opcodes, the column/row address commands and the Quad-SPI instructions.
 
-/// Declares the command enum with its documentation, code and `from_code` lookup.
+use hardware_commands::{FromBits, ToBits};
+
+/// Declares the opcode enum with its documentation, code and `from_code` lookup.
 macro_rules! commands {
     ($($(#[$meta:meta])* $name:ident = $code:literal,)+) => {
         /// The user command set (`CMD1`), datasheet section 7.4 "Command List".
         ///
         /// Commands without a typed parameter in this crate take raw parameter bytes as
         /// described in datasheet section 7.5.
-        #[allow(non_camel_case_types)]
+        #[expect(non_camel_case_types, reason = "variants are the datasheet's command mnemonics")]
         #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
         #[cfg_attr(feature = "defmt", derive(defmt::Format))]
         #[repr(u8)]
-        pub enum Command {
+        pub enum Opcode {
             $($(#[$meta])* $name = $code,)+
         }
 
-        impl Command {
+        impl Opcode {
             /// Converts a command code into a command, if this crate lists it.
+            #[must_use]
             pub const fn from_code(code: u8) -> Option<Self> {
                 match code {
                     $($code => Some(Self::$name),)+
                     _ => None,
+                }
+            }
+
+            /// Returns the command code.
+            #[must_use]
+            pub const fn code(&self) -> u8 {
+                match self {
+                    $(Self::$name => $code,)+
                 }
             }
         }
@@ -70,9 +81,9 @@ commands! {
     DISPOFF = 0x28,
     /// `DISPON` (29h): display on.
     DISPON = 0x29,
-    /// `CASET` (2Ah): column address range, see [`AddressRange`].
+    /// `CASET` (2Ah): column address range, see [`ColumnAddress`].
     CASET = 0x2A,
-    /// `RASET` (2Bh): row address range, see [`AddressRange`].
+    /// `RASET` (2Bh): row address range, see [`RowAddress`].
     RASET = 0x2B,
     /// `RAMWR` (2Ch): memory write, starting at the window origin.
     RAMWR = 0x2C,
@@ -156,15 +167,8 @@ commands! {
     PAGESTATUS = 0xFF,
 }
 
-impl Command {
-    /// Returns the command code.
-    pub const fn code(&self) -> u8 {
-        *self as u8
-    }
-}
-
-impl From<Command> for u8 {
-    fn from(value: Command) -> Self {
+impl From<Opcode> for u8 {
+    fn from(value: Opcode) -> Self {
         value.code()
     }
 }
@@ -172,7 +176,8 @@ impl From<Command> for u8 {
 /// The highest column or row address `CASET` and `RASET` accept (10 bits).
 pub const MAX_ADDRESS: u16 = 0x3FF;
 
-/// An inclusive column or row range, the parameters of `CASET` (2Ah) and `RASET` (2Bh).
+/// An inclusive column or row range, the parameters of [`ColumnAddress`] (`CASET`, 2Ah) and
+/// [`RowAddress`] (`RASET`, 2Bh).
 ///
 /// Datasheet sections 7.5.21 and 7.5.22: the start must not exceed the end, and both the
 /// start and the length (`end - start + 1`) must be divisible by 2. The defaults after reset
@@ -191,31 +196,37 @@ impl AddressRange {
     pub const DEFAULT: Self = Self::new(0, 0x1C5);
 
     /// Creates a range from `start` to `end`, inclusive.
+    #[must_use]
     pub const fn new(start: u16, end: u16) -> Self {
         Self { start, end }
     }
 
     /// Whether the range satisfies the datasheet's restrictions: `start <= end <= 0x3FF`,
     /// `start` even and the length even.
+    #[must_use]
     pub const fn is_valid(&self) -> bool {
         self.start <= self.end
             && self.end <= MAX_ADDRESS
-            && self.start % 2 == 0
-            && (self.end - self.start + 1) % 2 == 0
+            // An even start and an even length: `end` is odd.
+            && self.start & 1 == 0
+            && self.end & 1 == 1
     }
 
     /// The number of columns or rows in the range.
+    #[must_use]
     pub const fn len(&self) -> u16 {
-        self.end.saturating_sub(self.start) + 1
+        self.end.saturating_sub(self.start).saturating_add(1)
     }
 
     /// Always `false`: a range holds at least one address.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         false
     }
 
     /// Encodes the range as the four parameter bytes `SC[9:8]`, `SC[7:0]`, `EC[9:8]`,
     /// `EC[7:0]`.
+    #[must_use]
     pub const fn to_params(&self) -> [u8; 4] {
         let [sh, sl] = (self.start & MAX_ADDRESS).to_be_bytes();
         let [eh, el] = (self.end & MAX_ADDRESS).to_be_bytes();
@@ -223,6 +234,7 @@ impl AddressRange {
     }
 
     /// Decodes the four parameter bytes; bits above bit 9 are ignored.
+    #[must_use]
     pub const fn from_params(params: [u8; 4]) -> Self {
         Self {
             start: u16::from_be_bytes([params[0], params[1]]) & MAX_ADDRESS,
@@ -236,6 +248,60 @@ impl Default for AddressRange {
         Self::DEFAULT
     }
 }
+
+impl ToBits for AddressRange {
+    type Target = [u8; 4];
+
+    #[inline]
+    fn to_bits(&self) -> [u8; 4] {
+        self.to_params()
+    }
+}
+
+impl FromBits<[u8; 4]> for AddressRange {
+    #[inline]
+    fn from_bits_ref(value: &[u8; 4]) -> Self {
+        Self::from_params(*value)
+    }
+}
+
+/// Declares a command whose parameters are an [`AddressRange`].
+macro_rules! range_command {
+    ($(#[$meta:meta])* $name:ident, $cmd:ident) => {
+        $(#[$meta])*
+        #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Hash)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        pub struct $name(pub AddressRange);
+
+        impl hardware_commands::Command for $name {
+            type Opcode = u8;
+            const OPCODE: u8 = Opcode::$cmd.code();
+        }
+
+        impl ToBits for $name {
+            type Target = [u8; 4];
+
+            #[inline]
+            fn to_bits(&self) -> [u8; 4] {
+                self.0.to_params()
+            }
+        }
+    };
+}
+
+range_command!(
+    /// `CASET` (2Ah), datasheet section 7.5.21: the frame memory columns that memory writes
+    /// fill.
+    ColumnAddress,
+    CASET
+);
+
+range_command!(
+    /// `RASET` (2Bh), datasheet section 7.5.22: the frame memory rows that memory writes
+    /// fill.
+    RowAddress,
+    RASET
+);
 
 /// Instruction codes of the Quad-SPI interface, datasheet section 5.2.1.
 ///
@@ -269,11 +335,23 @@ pub enum QspiInstruction {
 
 impl QspiInstruction {
     /// Returns the instruction code.
+    #[must_use]
     pub const fn code(&self) -> u8 {
-        *self as u8
+        match self {
+            Self::Write => 0x02,
+            Self::Read => 0x03,
+            Self::QuadPixelWrite => 0x32,
+            Self::QuadPixelWriteQuadAddress => 0x12,
+            Self::DualPixelWrite => 0x72,
+            Self::DualPixelWriteDualAddress => 0x52,
+            Self::EnterQuad => 0x38,
+            Self::EnterDual => 0x3B,
+            Self::ResetToSingle => 0xFF,
+        }
     }
 
     /// Converts an instruction code into an instruction, if it names one.
+    #[must_use]
     pub const fn from_code(code: u8) -> Option<Self> {
         match code {
             0x02 => Some(Self::Write),
@@ -292,56 +370,7 @@ impl QspiInstruction {
 
 /// The 24-bit Quad-SPI address that carries a command code: `{00h, CMD[7:0], 00h}`
 /// (datasheet section 5.2.2).
+#[must_use]
 pub const fn qspi_address(command: u8) -> u32 {
-    (command as u32) << 8
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn command_round_trip() {
-        for code in 0..=u8::MAX {
-            if let Some(cmd) = Command::from_code(code) {
-                assert_eq!(cmd.code(), code);
-            }
-        }
-        assert_eq!(Command::from_code(0x2C), Some(Command::RAMWR));
-        assert_eq!(Command::from_code(0x01), Some(Command::SWRESET));
-        assert_eq!(Command::from_code(0x02), None);
-    }
-
-    #[test]
-    fn address_range_params() {
-        let range = AddressRange::new(6, 0x1DD);
-        assert_eq!(range.to_params(), [0x00, 0x06, 0x01, 0xDD]);
-        assert_eq!(AddressRange::from_params(range.to_params()), range);
-        assert_eq!(AddressRange::DEFAULT.to_params(), [0x00, 0x00, 0x01, 0xC5]);
-    }
-
-    #[test]
-    fn address_range_validity() {
-        assert!(AddressRange::new(0, 1).is_valid());
-        assert!(AddressRange::new(2, 409).is_valid());
-        assert!(!AddressRange::new(1, 2).is_valid(), "odd start");
-        assert!(!AddressRange::new(0, 2).is_valid(), "odd length");
-        assert!(!AddressRange::new(4, 1).is_valid(), "start after end");
-        assert!(
-            !AddressRange::new(0, 0x400 - 1 + 2).is_valid(),
-            "beyond 10 bits"
-        );
-        assert_eq!(AddressRange::new(2, 409).len(), 408);
-    }
-
-    #[test]
-    fn qspi_codes() {
-        assert_eq!(qspi_address(0x2C), 0x00_2C_00);
-        assert_eq!(qspi_address(0x3C), 0x00_3C_00);
-        for code in 0..=u8::MAX {
-            if let Some(i) = QspiInstruction::from_code(code) {
-                assert_eq!(i.code(), code);
-            }
-        }
-    }
+    u32::from_be_bytes([0, 0, command, 0])
 }

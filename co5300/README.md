@@ -25,17 +25,25 @@ The driver speaks CO5300 commands through an `Interface` trait with two methods,
 - MIPI-DSI through ESP-IDF's `esp_lcd_panel_io_tx_param`/`tx_color`, as on the Kode Dot
   (an example adapter is in the crate documentation).
 
-```rust,ignore
+```rust
+# use core::cell::RefCell;
+# use co5300_sim::{Co5300Model, FakeDc, FakeDelay, FakeReset, FakeSpi};
+# let model = RefCell::new(Co5300Model::new(410, 502));
+# let (spi, dc) = (FakeSpi::new(&model), FakeDc::new(&model));
+# let (mut rst, mut delay) = (FakeReset::new(&model), FakeDelay::new(&model));
+# let rows = [0xF8, 0x00].repeat(410 * 2);
+# let more = rows.clone();
 use co5300::{Co5300, Config, SpiInterface};
 
 let mut display = Co5300::new(SpiInterface::new(spi, dc), Config::new(410, 502));
-co5300::reset(&mut rst, &mut delay)?;
+co5300::reset(&mut rst, &mut delay).unwrap();
 display.init(&mut delay, &[])?; // panel-specific commands go in the slice
 
 display.set_window(0, 0, 410, 2)?;
 display.write_pixels(&rows)?;          // RAMWR
 display.write_pixels_continue(&more)?; // RAMWRC
 display.set_brightness(0x80)?;
+# Ok::<(), co5300::Error<co5300::SpiError<embedded_hal::spi::ErrorKind, core::convert::Infallible>>>(())
 ```
 
 With the `embedded-graphics` feature, the driver is a `DrawTarget<Color = Rgb565>` that
@@ -47,7 +55,8 @@ Text, lines and outlines draw single pixels through `draw_iter`, and each one be
 2 × 2 block costing three bus transfers, so they come out smeared and slow. Draw them into
 an `embedded-graphics` `Framebuffer` instead, the whole display or a band of rows, and
 blit it with one aligned `fill_contiguous`, which is exact and fast. `Image` over
-`Framebuffer::as_image` does that:
+`Framebuffer::as_image` does that (not a doctest: this crate does not depend on
+`embedded-graphics` itself):
 
 ```rust,ignore
 use embedded_graphics::framebuffer::{Framebuffer, buffer_size};
@@ -74,7 +83,7 @@ Image::new(&band.as_image(), Point::new(40, 100)).draw(&mut display)?; // one fi
 - Pixel format (RGB565, RGB666, RGB888), `MADCTL`, inversion
 - Tearing effect on/off and scan line
 - Memory window with alignment checks, memory write and continue
-- Direct access to the command map via [`co5300-registers`]
+- Direct access to the command map via [`co5300-commands`]
 
 Not implemented: reads (no interface needs them for drawing), partial mode, the
 manufacturer command pages beyond passing them through `init`.
@@ -82,7 +91,7 @@ manufacturer command pages beyond passing them through `init`.
 ## Sources
 
 Chip facts are from the [CO5300 datasheet][ds] V0.01 (24 July 2023); the register facts are
-listed in [`co5300-registers`](https://crates.io/crates/co5300-registers). The driver adds:
+listed in [`co5300-commands`](https://crates.io/crates/co5300-commands). The driver adds:
 
 | Fact | Source |
 |------|--------|
@@ -118,7 +127,7 @@ were restated from them.
 [ds]: https://files.waveshare.com/wiki/common/Co5300_Datasheet.pdf
 [esp]: https://github.com/espressif/esp-iot-solution/tree/master/components/display/lcd/esp_lcd_co5300
 [zephyr]: https://github.com/zephyrproject-rtos/zephyr/blob/main/drivers/display/display_co5300.c
-[`co5300-registers`]: https://crates.io/crates/co5300-registers
+[`co5300-commands`]: https://crates.io/crates/co5300-commands
 
 ## License
 
@@ -126,16 +135,16 @@ Copyright © 2026 Markus Mayer
 
 Triple licensed under your choice of either of:
 
-- European Union Public Licence, Version 1.2, ([LICENSE-EUPL](LICENSE-EUPL)
+- European Union Public Licence, Version 1.2, ([LICENSE-EUPL](https://github.com/sunsided/co5300/blob/main/LICENSE-EUPL)
   or https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12)
-- Apache License, Version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
-- MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+- Apache License, Version 2.0, ([LICENSE-APACHE](https://github.com/sunsided/co5300/blob/main/LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
+- MIT license ([LICENSE-MIT](https://github.com/sunsided/co5300/blob/main/LICENSE-MIT) or http://opensource.org/licenses/MIT)
 
 [crates-image]: https://img.shields.io/crates/v/co5300
 [crates-link]: https://crates.io/crates/co5300
 [docs-image]: https://docs.rs/co5300/badge.svg
 [docs-link]: https://docs.rs/co5300/
-[build-image]: https://github.com/sunsided/co5300/workflows/Rust/badge.svg
+[build-image]: https://github.com/sunsided/co5300/actions/workflows/ci.yml/badge.svg
 [build-link]: https://github.com/sunsided/co5300/actions
 [safety-image]: https://img.shields.io/badge/unsafe-forbidden-success.svg
 [safety-link]: https://github.com/rust-secure-code/safety-dance/

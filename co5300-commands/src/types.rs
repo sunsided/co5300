@@ -16,11 +16,15 @@ macro_rules! field_enum {
 
         impl $name {
             /// Converts the value into its field representation.
+            #[must_use]
             pub const fn into_bits(self) -> u8 {
-                self as u8
+                match self {
+                    $(Self::$variant => $value,)+
+                }
             }
 
             /// Converts the low bits of a field into a value.
+            #[must_use]
             pub const fn from_bits(value: u8) -> Self {
                 match value & $mask {
                     $($value => Self::$variant,)+
@@ -34,7 +38,8 @@ macro_rules! field_enum {
 
 field_enum!(
     /// A pixel format in [`Colmod`](crate::Colmod), datasheet section 7.5.32.
-    PixelFormat, 0b111,
+    PixelFormat,
+    0b111,
     /// Not documented.
     Reserved0 = 0b000,
     /// 8 bits per pixel, 256 gray levels (SPI only).
@@ -56,6 +61,7 @@ field_enum!(
 impl PixelFormat {
     /// The number of bytes per pixel on the interface for the 16, 18 and 24-bit formats
     /// (datasheet section 5.2.2), or `None` for the packed formats.
+    #[must_use]
     pub const fn bytes_per_pixel(self) -> Option<usize> {
         match self {
             Self::Rgb565 => Some(2),
@@ -68,7 +74,8 @@ impl PixelFormat {
 field_enum!(
     /// The ACL (auto current limit) setting in [`AclControl`](crate::AclControl), datasheet
     /// section 7.5.42.
-    AclMode, 0b11,
+    AclMode,
+    0b11,
     /// ACL disabled. The reset default.
     Off = 0b00,
     /// Not documented.
@@ -82,7 +89,8 @@ field_enum!(
 field_enum!(
     /// The sunlight readable enhancement level in [`ColorEnhance`](crate::ColorEnhance),
     /// datasheet section 7.5.44.
-    EnhancementLevel, 0b11,
+    EnhancementLevel,
+    0b11,
     /// Low. The reset default.
     Low = 0,
     /// Medium.
@@ -98,7 +106,8 @@ field_enum!(
     ///
     /// The manufacturer pages (`CMD2`) hold panel settings (power, gamma, GOA timing). They
     /// are locked after reset; see the datasheet's command table switch flow (section 7.1).
-    Page, 0b1111,
+    Page,
+    0b1111,
     /// `CMD1`, the user command set. The default after power-on and reset.
     User = 0x0,
     /// `CMD2` page 0, panel ID.

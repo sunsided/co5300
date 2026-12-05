@@ -1,5 +1,4 @@
 //! The `embedded-graphics` target against the `co5300-sim` model.
-#![cfg(feature = "embedded-graphics")]
 
 use co5300::{Co5300, Config, Error, PixelFormat, SpiInterface};
 use co5300_sim::{Co5300Model, FakeDc, FakeDelay, FakeReset, FakeSpi};
@@ -19,8 +18,13 @@ fn ready(model: &RefCell<Co5300Model>) -> Display<'_> {
     let mut delay = FakeDelay::new(model);
     let iface = SpiInterface::new(FakeSpi::new(model), FakeDc::new(model));
     let mut display = Co5300::new(iface, Config::new(W, H));
-    co5300::reset(&mut FakeReset::new(model), &mut delay).unwrap();
-    display.init(&mut delay, &[]).unwrap();
+    let reset = co5300::reset(&mut FakeReset::new(model), &mut delay);
+    assert_eq!(reset, Ok(()), "the fake reset pin never fails");
+    assert_eq!(
+        display.init(&mut delay, &[]),
+        Ok(()),
+        "init succeeds on the model"
+    );
     display
 }
 
@@ -32,11 +36,11 @@ fn picture(model: &RefCell<Co5300Model>) -> Vec<String> {
         .map(|y| {
             (0..W)
                 .map(|x| match m.pixel(x, y) {
-                    0x000000 => '.',
-                    0xFF0000 => 'R',
-                    0x00FF00 => 'G',
-                    0x0000FF => 'B',
-                    0xFFFFFF => 'W',
+                    0x0000_0000 => '.',
+                    0x00FF_0000 => 'R',
+                    0x0000_FF00 => 'G',
+                    0x0000_00FF => 'B',
+                    0x00FF_FFFF => 'W',
                     _ => '?',
                 })
                 .collect()
@@ -129,8 +133,8 @@ fn clipping_skips_hidden_colors() {
     let model = RefCell::new(Co5300Model::new(W, H));
     let mut display = ready(&model);
     // 4 x 4 at (-2, -2): only the bottom-right 2 x 2 is visible.
-    let colors = (0..16).map(|i| {
-        if i % 4 >= 2 && i >= 8 {
+    let colors = (0_i32..16_i32).map(|i| {
+        if i % 4_i32 >= 2_i32 && i >= 8_i32 {
             Rgb565::BLUE
         } else {
             Rgb565::RED
@@ -173,7 +177,7 @@ fn clear_fills_the_display() {
     let mut display = ready(&model);
     display.clear(Rgb565::BLUE).unwrap();
     assert!(picture(&model).iter().all(|row| row == "BBBBBBBB"));
-    assert_eq!(model.borrow().visible_pixel(7, 5), 0x0000FF);
+    assert_eq!(model.borrow().visible_pixel(7, 5), 0x0000_00FF);
 }
 
 #[test]

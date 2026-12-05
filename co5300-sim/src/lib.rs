@@ -52,18 +52,37 @@
 extern crate alloc;
 
 mod bus;
+mod pixel;
+mod state;
 
 pub use bus::{FakeDc, FakeDelay, FakeReset, FakeSpi};
 
 use alloc::vec;
 use alloc::vec::Vec;
-use co5300_registers::{
-    AclControl, AddressRange, Brightness, Colmod, ColorEnhance, Command, CommandPage, CtrlDisplay,
-    DeepStandby, HbmBrightness, HbmControl, Madctl, PixelFormat, QspiInstruction, SpiMode,
+use co5300_commands::{
+    AclControl, AddressRange, Colmod, ColorEnhance, CtrlDisplay, Madctl, Opcode, QspiInstruction,
     TearingEffectOn,
 };
+use state::State;
 
+/// One millisecond in nanoseconds.
+#[cfg(test)]
 const MS: u64 = 1_000_000;
+
+/// The wait after a reset, `SWRESET`, `SLPIN` or `SLPOUT` before the next command (5 ms).
+const COMMAND_WAIT_NS: u64 = 5_000_000;
+
+/// The wait from a reset to `SLPOUT`, and from `SLPOUT` to `SLPIN` (120 ms).
+const LONG_WAIT_NS: u64 = 120_000_000;
+
+/// The wait from `SLPOUT` to `DISPON` (60 ms).
+const DISPLAY_ON_WAIT_NS: u64 = 60_000_000;
+
+/// The shortest `RESX` low pulse that resets the chip (10 µs).
+const RESET_PULSE_NS: u64 = 10_000;
+
+/// The shortest `RESX` low pulse that leaves deep standby (3 ms, section 7.5.37).
+const DEEP_STANDBY_PULSE_NS: u64 = 3_000_000;
 
 /// The SPI framing the model decodes.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -120,6 +139,17 @@ pub struct Region {
 }
 
 impl Region {
+    /// A region of the single pixel `(x, y)`.
+    fn pixel(x: u16, y: u16) -> Self {
+        Self {
+            x0: x,
+            y0: y,
+            x1: x,
+            y1: y,
+        }
+    }
+
+    /// Grows the region to contain `(x, y)`.
     fn include(&mut self, x: u16, y: u16) {
         self.x0 = self.x0.min(x);
         self.y0 = self.y0.min(y);
@@ -128,71 +158,25 @@ impl Region {
     }
 }
 
-/// The command state and settings of the chip; everything a reset restores.
-#[derive(Debug, Clone)]
-struct State {
-    sleeping: bool,
-    display_on: bool,
-    idle: bool,
-    inverted: bool,
-    all_pixels: Option<bool>,
-    deep_standby: bool,
-    colmod: Colmod,
-    madctl: Madctl,
-    brightness: Brightness,
-    ctrl_display: CtrlDisplay,
-    acl: AclControl,
-    enhance: ColorEnhance,
-    hbm_brightness: HbmBrightness,
-    hbm: HbmControl,
-    tearing_effect: Option<TearingEffectOn>,
-    tear_scanline: u16,
-    page: CommandPage,
-    spi_mode: SpiMode,
-    columns: AddressRange,
-    rows: AddressRange,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            sleeping: true,
-            display_on: false,
-            idle: false,
-            inverted: false,
-            all_pixels: None,
-            deep_standby: false,
-            colmod: Colmod::new(),
-            madctl: Madctl::new(),
-            brightness: Brightness::new(),
-            ctrl_display: CtrlDisplay::new(),
-            acl: AclControl::new(),
-            enhance: ColorEnhance::new(),
-            hbm_brightness: HbmBrightness::new(),
-            hbm: HbmControl::new(),
-            tearing_effect: None,
-            tear_scanline: 0,
-            page: CommandPage::new(),
-            spi_mode: SpiMode::new(),
-            columns: AddressRange::DEFAULT,
-            rows: AddressRange::DEFAULT,
-        }
-    }
-}
-
 /// A command-level model of the CO5300 with its frame memory.
 #[derive(Debug, Clone)]
 pub struct Co5300Model {
+    /// The panel width in pixels.
     width: u16,
+    /// The panel height in pixels.
     height: u16,
     /// The frame memory as `0x00RRGGBB`, one entry per panel pixel.
     memory: Vec<u32>,
+    /// The settings a reset restores.
     state: State,
 
+    /// The SPI framing.
     protocol: Protocol,
+    /// The level of the `D/CX` pin.
     dc: bool,
     /// The current command and its parameter bytes so far.
     command: Option<u8>,
+    /// The parameter bytes of the current command so far.
     params: Vec<u8>,
     /// The bytes of a framed transfer's header seen so far.
     header: Vec<u8>,
@@ -201,7 +185,9 @@ pub struct Co5300Model {
     /// The bytes of an incomplete pixel.
     pending: Vec<u8>,
 
+    /// The model time in nanoseconds.
     now_ns: u64,
+    /// When `RESX` went low, while it is low.
     reset_low_since: Option<u64>,
     /// No command before this time.
     busy_until: u64,
@@ -212,19 +198,23 @@ pub struct Co5300Model {
     /// No `SLPIN` before this time.
     sleep_in_from: u64,
 
+    /// The command codes received so far.
     log: Vec<u8>,
+    /// The datasheet rules broken so far.
     violations: Vec<Violation>,
+    /// The panel area whose visible pixels changed since the last [`Co5300Model::take_dirty`].
     dirty: Option<Region>,
 }
 
 impl Co5300Model {
     /// Creates a model of a `width` × `height` panel, freshly powered on and reset, with
     /// the 4-wire SPI protocol.
+    #[must_use]
     pub fn new(width: u16, height: u16) -> Self {
         Self {
             width,
             height,
-            memory: vec![0; usize::from(width) * usize::from(height)],
+            memory: vec![0; usize::from(width).saturating_mul(usize::from(height))],
             state: State::default(),
             protocol: Protocol::DcPin,
             dc: true,
@@ -236,8 +226,8 @@ impl Co5300Model {
             now_ns: 0,
             reset_low_since: None,
             // Created as if `RESX` was just released (section 6.6, note 5).
-            busy_until: 5 * MS,
-            sleep_out_from: 120 * MS,
+            busy_until: COMMAND_WAIT_NS,
+            sleep_out_from: LONG_WAIT_NS,
             display_on_from: 0,
             sleep_in_from: 0,
             log: Vec::new(),
@@ -247,17 +237,20 @@ impl Co5300Model {
     }
 
     /// Selects the SPI framing.
+    #[must_use]
     pub fn with_protocol(mut self, protocol: Protocol) -> Self {
         self.protocol = protocol;
         self
     }
 
     /// The panel width in pixels.
+    #[must_use]
     pub fn width(&self) -> u16 {
         self.width
     }
 
     /// The panel height in pixels.
+    #[must_use]
     pub fn height(&self) -> u16 {
         self.height
     }
@@ -269,8 +262,8 @@ impl Co5300Model {
         self.command = None;
         self.params.clear();
         self.pending.clear();
-        self.busy_until = self.now_ns + 5 * MS;
-        self.sleep_out_from = self.now_ns + 120 * MS;
+        self.busy_until = self.now_ns.saturating_add(COMMAND_WAIT_NS);
+        self.sleep_out_from = self.now_ns.saturating_add(LONG_WAIT_NS);
         self.mark_all_dirty();
     }
 
@@ -280,12 +273,11 @@ impl Co5300Model {
             (false, None) => self.reset_low_since = Some(self.now_ns),
             (true, Some(since)) => {
                 self.reset_low_since = None;
-                let low_ns = self.now_ns - since;
-                // Deep standby needs a pulse of more than 3 ms (section 7.5.37).
+                let low_ns = self.now_ns.saturating_sub(since);
                 let needed = if self.state.deep_standby {
-                    3 * MS
+                    DEEP_STANDBY_PULSE_NS
                 } else {
-                    10_000
+                    RESET_PULSE_NS
                 };
 
                 if low_ns >= needed {
@@ -301,17 +293,19 @@ impl Co5300Model {
         self.dc = high;
     }
 
-    /// Advances the model's time.
+    /// Advances the model's time. The time saturates at `u64::MAX` nanoseconds.
     pub fn advance_ns(&mut self, ns: u64) {
-        self.now_ns += ns;
+        self.now_ns = self.now_ns.saturating_add(ns);
     }
 
     /// The command codes received so far, in order.
+    #[must_use]
     pub fn commands(&self) -> &[u8] {
         &self.log
     }
 
     /// The datasheet rules broken so far.
+    #[must_use]
     pub fn violations(&self) -> &[Violation] {
         &self.violations
     }
@@ -323,13 +317,19 @@ impl Co5300Model {
         self.violations.clear();
     }
 
-    /// The pixel in frame memory at panel position `(x, y)`, as `0x00RRGGBB`.
+    /// The pixel in frame memory at panel position `(x, y)`, as `0x00RRGGBB`; `0` outside
+    /// the panel.
+    #[must_use]
     pub fn pixel(&self, x: u16, y: u16) -> u32 {
-        self.memory[usize::from(y) * usize::from(self.width) + usize::from(x)]
+        self.index(x, y)
+            .and_then(|i| self.memory.get(i))
+            .copied()
+            .unwrap_or_default()
     }
 
     /// The color the panel shows at `(x, y)`, as `0x00RRGGBB`: black while asleep, off or
     /// in deep standby, then all-pixels mode, inversion and idle mode applied.
+    #[must_use]
     pub fn visible_pixel(&self, x: u16, y: u16) -> u32 {
         let s = &self.state;
 
@@ -350,11 +350,7 @@ impl Co5300Model {
         }
 
         if s.idle {
-            color = (0..3).fold(0, |acc, channel| {
-                let shift = channel * 8;
-                let on = (color >> shift) & 0x80 != 0;
-                acc | (u32::from(on) * 0xFF) << shift
-            });
+            color = pixel::idle(color);
         }
 
         color
@@ -366,71 +362,85 @@ impl Co5300Model {
     }
 
     /// Whether the chip is in Sleep In mode.
+    #[must_use]
     pub fn is_sleeping(&self) -> bool {
         self.state.sleeping
     }
 
     /// Whether the display is on (`DISPON`).
+    #[must_use]
     pub fn is_display_on(&self) -> bool {
         self.state.display_on
     }
 
     /// Whether Idle mode is on.
+    #[must_use]
     pub fn is_idle(&self) -> bool {
         self.state.idle
     }
 
     /// Whether the chip is in deep standby.
+    #[must_use]
     pub fn is_deep_standby(&self) -> bool {
         self.state.deep_standby
     }
 
     /// The `COLMOD` setting.
+    #[must_use]
     pub fn colmod(&self) -> Colmod {
         self.state.colmod
     }
 
     /// The `MADCTL` setting.
+    #[must_use]
     pub fn madctl(&self) -> Madctl {
         self.state.madctl
     }
 
     /// The display brightness (`WRDISBV`).
+    #[must_use]
     pub fn brightness(&self) -> u8 {
         self.state.brightness.dbv()
     }
 
     /// The brightness control (`WRCTRLD`).
+    #[must_use]
     pub fn ctrl_display(&self) -> CtrlDisplay {
         self.state.ctrl_display
     }
 
     /// The ACL setting.
+    #[must_use]
     pub fn acl(&self) -> AclControl {
         self.state.acl
     }
 
     /// The sunlight readable enhancement setting.
+    #[must_use]
     pub fn color_enhance(&self) -> ColorEnhance {
         self.state.enhance
     }
 
     /// The HBM brightness and whether HBM mode is on.
+    #[must_use]
     pub fn hbm(&self) -> (u8, bool) {
         (self.state.hbm_brightness.dbv(), self.state.hbm.hbm_en())
     }
 
     /// The tearing effect output setting, `None` when off, and the scan line.
+    #[must_use]
     pub fn tearing_effect(&self) -> (Option<TearingEffectOn>, u16) {
         (self.state.tearing_effect, self.state.tear_scanline)
     }
 
     /// Whether SPI writes to the frame memory are enabled (`SetSPIMode`, C4h).
+    #[must_use]
     pub fn spi_ram_write(&self) -> bool {
         self.state.spi_mode.spi_wram()
     }
 
     /// The memory window (`CASET`, `RASET`).
+    #[must_use]
     pub fn window(&self) -> (AddressRange, AddressRange) {
         (self.state.columns, self.state.rows)
     }
@@ -449,21 +459,7 @@ impl Co5300Model {
         match self.protocol {
             Protocol::DcPin if !self.dc => self.begin(byte),
             Protocol::DcPin => self.data(byte),
-            Protocol::Framed if self.header.len() < 4 => {
-                self.header.push(byte);
-
-                if self.header.len() == 4 {
-                    let valid = self.header[0] == QspiInstruction::Write.code()
-                        && self.header[1] == 0
-                        && self.header[3] == 0;
-
-                    if valid {
-                        self.begin(self.header[2]);
-                    } else {
-                        self.violations.push(Violation::InvalidFrame);
-                    }
-                }
-            }
+            Protocol::Framed if self.header.len() < 4 => self.header_byte(byte),
             Protocol::Framed => {
                 if self.command.is_some() {
                     self.data(byte);
@@ -490,7 +486,33 @@ impl Co5300Model {
         for &byte in params {
             self.data(byte);
         }
+
         self.finish();
+    }
+
+    /// The frame memory index of panel position `(x, y)`, or `None` outside the panel.
+    fn index(&self, x: u16, y: u16) -> Option<usize> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+
+        usize::from(y)
+            .checked_mul(usize::from(self.width))?
+            .checked_add(usize::from(x))
+    }
+
+    /// Receives a byte of a framed transfer's 4-byte header; the fourth byte starts the
+    /// command `{00h, CMD, 00h}` of a write instruction.
+    fn header_byte(&mut self, byte: u8) {
+        self.header.push(byte);
+
+        match *self.header.as_slice() {
+            [instruction, 0, command, 0] if instruction == QspiInstruction::Write.code() => {
+                self.begin(command);
+            }
+            [_, _, _, _] => self.violations.push(Violation::InvalidFrame),
+            _ => {}
+        }
     }
 
     /// Starts a new command; finishes the previous one.
@@ -502,7 +524,7 @@ impl Co5300Model {
         self.params.clear();
         self.pending.clear();
 
-        if command == Command::RAMWR.code() {
+        if command == Opcode::RAMWR.code() {
             self.cursor = (self.state.columns.start, self.state.rows.start);
         }
 
@@ -517,7 +539,7 @@ impl Co5300Model {
             return;
         };
 
-        if command == Command::RAMWR.code() || command == Command::RAMWRC.code() {
+        if command == Opcode::RAMWR.code() || command == Opcode::RAMWRC.code() {
             self.memory_byte(byte);
             return;
         }
@@ -536,6 +558,7 @@ impl Co5300Model {
         }
     }
 
+    /// Records a [`Violation`] if `command` breaks one of the datasheet's waits.
     fn check_timing(&mut self, command: u8) {
         let now = self.now_ns;
 
@@ -543,15 +566,15 @@ impl Co5300Model {
             self.violations.push(Violation::TooSoon { command });
         }
 
-        if command == Command::SLPOUT.code() && now < self.sleep_out_from {
+        if command == Opcode::SLPOUT.code() && now < self.sleep_out_from {
             self.violations.push(Violation::SleepOutAfterReset);
         }
 
-        if command == Command::DISPON.code() && now < self.display_on_from {
+        if command == Opcode::DISPON.code() && now < self.display_on_from {
             self.violations.push(Violation::DisplayOnAfterSleepOut);
         }
 
-        if command == Command::SLPIN.code() && now < self.sleep_in_from {
+        if command == Opcode::SLPIN.code() && now < self.sleep_in_from {
             self.violations.push(Violation::SleepInAfterSleepOut);
         }
     }
@@ -564,82 +587,83 @@ impl Co5300Model {
 
         let params = core::mem::take(&mut self.params);
 
-        if let Some(expected) = expected_params(code) {
-            if params.len() < expected {
-                self.violations
-                    .push(Violation::MissingParameters { command: code });
-                return;
-            }
+        if expected_params(code).is_some_and(|expected| params.len() < expected) {
+            self.violations
+                .push(Violation::MissingParameters { command: code });
+            return;
         }
 
-        let first = params.first().copied().unwrap_or_default();
-        let now = self.now_ns;
-        let s = &mut self.state;
-        let mut visible = true;
+        let Some(command) = Opcode::from_code(code) else {
+            return;
+        };
 
-        match Command::from_code(code) {
-            Some(Command::SWRESET) => {
-                self.reset();
-                return;
-            }
-            Some(Command::SLPIN) => {
-                s.sleeping = true;
-                self.busy_until = now + 5 * MS;
-            }
-            Some(Command::SLPOUT) => {
-                s.sleeping = false;
-                self.busy_until = now + 5 * MS;
-                self.display_on_from = now + 60 * MS;
-                self.sleep_in_from = now + 120 * MS;
-            }
-            Some(Command::NORON) => s.all_pixels = None,
-            Some(Command::INVOFF) => s.inverted = false,
-            Some(Command::INVON) => s.inverted = true,
-            Some(Command::ALLPOFF) => s.all_pixels = Some(false),
-            Some(Command::ALLPON) => s.all_pixels = Some(true),
-            Some(Command::DISPOFF) => s.display_on = false,
-            Some(Command::DISPON) => s.display_on = true,
-            Some(Command::CASET) | Some(Command::RASET) => {
-                let range = AddressRange::from_params([params[0], params[1], params[2], params[3]]);
-
-                if !range.is_valid() {
-                    self.violations.push(Violation::InvalidWindow {
-                        command: code,
-                        range,
-                    });
-                }
-
-                if code == Command::CASET.code() {
-                    s.columns = range;
-                } else {
-                    s.rows = range;
-                }
-                visible = false;
-            }
-            Some(Command::TEOFF) => s.tearing_effect = None,
-            Some(Command::TEON) => s.tearing_effect = Some(TearingEffectOn::from(first)),
-            Some(Command::MADCTL) => s.madctl = Madctl::from(first),
-            Some(Command::IDMOFF) => s.idle = false,
-            Some(Command::IDMON) => s.idle = true,
-            Some(Command::COLMOD) => s.colmod = Colmod::from(first),
-            Some(Command::STESL) => {
-                s.tear_scanline = u16::from_be_bytes([params[0], params[1]]);
-                visible = false;
-            }
-            Some(Command::DSTBON) => s.deep_standby = DeepStandby::from(first).dstb(),
-            Some(Command::WRDISBV) => s.brightness = Brightness::from(first),
-            Some(Command::WRCTRLD) => s.ctrl_display = CtrlDisplay::from(first),
-            Some(Command::WRACL) => s.acl = AclControl::from(first),
-            Some(Command::WRIMGEHCCTR) => s.enhance = ColorEnhance::from(first),
-            Some(Command::WRHBMDISBV) => s.hbm_brightness = HbmBrightness::from(first),
-            Some(Command::HBMCTL) => s.hbm = HbmControl::from(first),
-            Some(Command::SETSPIMODE) => s.spi_mode = SpiMode::from(first),
-            Some(Command::PAGESEL) => s.page = CommandPage::from(first),
-            _ => visible = false,
-        }
-
-        if visible {
+        if command == Opcode::SWRESET {
+            self.reset();
+        } else if self.run(command, &params) {
             self.mark_all_dirty();
+        }
+    }
+
+    /// Runs a known command other than `SWRESET` with all its parameters. Returns whether
+    /// the visible pixels may change.
+    fn run(&mut self, command: Opcode, params: &[u8]) -> bool {
+        match command {
+            Opcode::SLPIN => {
+                self.state.sleeping = true;
+                self.busy_until = self.now_ns.saturating_add(COMMAND_WAIT_NS);
+                true
+            }
+            Opcode::SLPOUT => {
+                self.sleep_out();
+                true
+            }
+            Opcode::CASET | Opcode::RASET => {
+                self.set_range(command, params);
+                false
+            }
+            Opcode::STESL => {
+                if let Some(&line) = params.first_chunk::<2>() {
+                    self.state.tear_scanline = u16::from_be_bytes(line);
+                }
+
+                false
+            }
+            _ => {
+                let first = params.first().copied().unwrap_or_default();
+                self.state.apply_mode(command) || self.state.apply_setting(command, first)
+            }
+        }
+    }
+
+    /// Leaves Sleep In mode and starts the waits that follow `SLPOUT`.
+    fn sleep_out(&mut self) {
+        let now = self.now_ns;
+        self.state.sleeping = false;
+        self.busy_until = now.saturating_add(COMMAND_WAIT_NS);
+        self.display_on_from = now.saturating_add(DISPLAY_ON_WAIT_NS);
+        self.sleep_in_from = now.saturating_add(LONG_WAIT_NS);
+    }
+
+    /// Sets the column (`CASET`) or row (`RASET`) range from four parameter bytes and
+    /// reports a range that breaks the alignment rule.
+    fn set_range(&mut self, command: Opcode, params: &[u8]) {
+        let Some(&bytes) = params.first_chunk::<4>() else {
+            return;
+        };
+
+        let range = AddressRange::from_params(bytes);
+
+        if !range.is_valid() {
+            self.violations.push(Violation::InvalidWindow {
+                command: command.code(),
+                range,
+            });
+        }
+
+        if command == Opcode::CASET {
+            self.state.columns = range;
+        } else {
+            self.state.rows = range;
         }
     }
 
@@ -660,85 +684,104 @@ impl Co5300Model {
             return;
         }
 
-        let p = core::mem::take(&mut self.pending);
-        let (mut r, g, mut b) = match format {
-            PixelFormat::Rgb565 => {
-                let v = u16::from_be_bytes([p[0], p[1]]);
-                let (r, g, b) = ((v >> 11) as u8, (v >> 5) as u8 & 0x3F, v as u8 & 0x1F);
-                (r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2)
-            }
-            // Six bits in the upper bits of each byte (section 5.2.2, "RGB666").
-            PixelFormat::Rgb666 => (p[0] | p[0] >> 6, p[1] | p[1] >> 6, p[2] | p[2] >> 6),
-            _ => (p[0], p[1], p[2]),
-        };
-
-        if self.state.madctl.bgr() {
-            core::mem::swap(&mut r, &mut b);
+        let bytes = core::mem::take(&mut self.pending);
+        if let Some(color) = pixel::decode(format, &bytes, self.state.madctl.bgr()) {
+            self.store(color);
         }
-
-        self.store(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b));
     }
 
     /// Stores a pixel at the cursor and advances it through the window.
     fn store(&mut self, color: u32) {
         let (column, row) = self.cursor;
-        let (columns, rows) = (self.state.columns, self.state.rows);
 
-        let x = if self.state.madctl.mx() {
-            self.width.checked_sub(1 + column)
-        } else {
-            Some(column)
-        };
-        let y = if self.state.madctl.my() {
-            self.height.checked_sub(1 + row)
-        } else {
-            Some(row)
-        };
-
-        if let (Some(x), Some(y)) = (x, y) {
-            if x < self.width && y < self.height {
-                let i = usize::from(y) * usize::from(self.width) + usize::from(x);
-                if self.memory[i] != color {
-                    self.memory[i] = color;
-                    match &mut self.dirty {
-                        Some(region) => region.include(x, y),
-                        None => {
-                            self.dirty = Some(Region {
-                                x0: x,
-                                y0: y,
-                                x1: x,
-                                y1: y,
-                            })
-                        }
-                    }
-                }
-            }
+        if let Some((x, y)) = self.panel_position(column, row) {
+            self.write_memory(x, y, color);
         }
 
+        self.advance_cursor();
+    }
+
+    /// The panel position of frame memory `(column, row)` after `MADCTL` mirroring, or
+    /// `None` if it falls outside the panel.
+    fn panel_position(&self, column: u16, row: u16) -> Option<(u16, u16)> {
+        let madctl = self.state.madctl;
+        let x = if madctl.mx() {
+            mirror(self.width, column)?
+        } else {
+            column
+        };
+        let y = if madctl.my() {
+            mirror(self.height, row)?
+        } else {
+            row
+        };
+
+        (x < self.width && y < self.height).then_some((x, y))
+    }
+
+    /// Writes a pixel of the panel and marks it dirty if it changed.
+    fn write_memory(&mut self, x: u16, y: u16, color: u32) {
+        let Some(cell) = self.index(x, y).and_then(|i| self.memory.get_mut(i)) else {
+            return;
+        };
+
+        if *cell == color {
+            return;
+        }
+
+        *cell = color;
+        match &mut self.dirty {
+            Some(region) => region.include(x, y),
+            None => self.dirty = Some(Region::pixel(x, y)),
+        }
+    }
+
+    /// Moves the cursor to the next pixel of the window, wrapping to the window origin.
+    fn advance_cursor(&mut self) {
+        let (column, row) = self.cursor;
+        let (columns, rows) = (self.state.columns, self.state.rows);
+
+        // The window ends at 3FFh at most, so the increments do not saturate.
         self.cursor = if column >= columns.end {
-            let next = if row >= rows.end { rows.start } else { row + 1 };
+            let next = if row >= rows.end {
+                rows.start
+            } else {
+                row.saturating_add(1)
+            };
             (columns.start, next)
         } else {
-            (column + 1, row)
+            (column.saturating_add(1), row)
         };
     }
 
+    /// Marks the whole panel dirty.
     fn mark_all_dirty(&mut self) {
-        if self.width > 0 && self.height > 0 {
+        if let (Some(x1), Some(y1)) = (self.width.checked_sub(1), self.height.checked_sub(1)) {
             self.dirty = Some(Region {
                 x0: 0,
                 y0: 0,
-                x1: self.width - 1,
-                y1: self.height - 1,
+                x1,
+                y1,
             });
         }
     }
 }
 
+/// Mirrors `position` within `size` lines: `size - 1 - position`, or `None` past the end.
+fn mirror(size: u16, position: u16) -> Option<u16> {
+    size.checked_sub(position)?.checked_sub(1)
+}
+
 /// The number of parameter bytes a command takes, if the model knows the command.
 fn expected_params(command: u8) -> Option<usize> {
-    use Command::*;
-    Some(match Command::from_code(command)? {
+    use Opcode::{
+        ALLPOFF, ALLPON, CASET, COLMOD, COLOPT, DISPOFF, DISPON, DSTBON, HBMCTL, IDMOFF, IDMON,
+        INVOFF, INVON, MADCTL, NOP, NORON, PAGESEL, PTLAR, PTLAR_H, PTLON, RASET, SETDISPMODE,
+        SETSPIMODE, SLPIN, SLPOUT, STESL, SWRESET, TEOFF, TEON, WRACL, WRCTRLD, WRDISBV,
+        WRHBMDISBV, WRIMGEHCCTR,
+    };
+
+    Some(match Opcode::from_code(command)? {
         NOP | SWRESET | SLPIN | SLPOUT | PTLON | NORON | INVOFF | INVON | ALLPOFF | ALLPON
         | DISPOFF | DISPON | TEOFF | IDMOFF | IDMON => 0,
         CASET | RASET | PTLAR | PTLAR_H => 4,
@@ -766,12 +809,12 @@ mod tests {
         let mut model = Co5300Model::new(4, 4);
         // SLPOUT right after reset breaks the 120 ms rule.
         model.execute(0x11, &[]);
-        assert!(!model.commands().is_empty());
-        assert!(!model.violations().is_empty());
+        assert_ne!(model.commands(), []);
+        assert_ne!(model.violations(), []);
 
         model.clear_log();
-        assert!(model.commands().is_empty());
-        assert!(model.violations().is_empty());
+        assert_eq!(model.commands(), []);
+        assert_eq!(model.violations(), []);
     }
 
     #[test]
@@ -795,11 +838,11 @@ mod tests {
         model.execute(0x2B, &[0, 4, 0, 5]);
         model.execute(0x2C, &[0xF8, 0x00, 0x07, 0xE0]);
         model.execute(0x3C, &[0x00, 0x1F, 0xFF, 0xFF]);
-        assert_eq!(model.pixel(2, 4), 0xFF0000);
-        assert_eq!(model.pixel(3, 4), 0x00FF00);
-        assert_eq!(model.pixel(2, 5), 0x0000FF);
-        assert_eq!(model.pixel(3, 5), 0xFFFFFF);
-        assert_eq!(model.visible_pixel(2, 4), 0xFF0000);
+        assert_eq!(model.pixel(2, 4), 0x00FF_0000);
+        assert_eq!(model.pixel(3, 4), 0x0000_FF00);
+        assert_eq!(model.pixel(2, 5), 0x0000_00FF);
+        assert_eq!(model.pixel(3, 5), 0x00FF_FFFF);
+        assert_eq!(model.visible_pixel(2, 4), 0x00FF_0000);
         assert!(model.violations().is_empty(), "{:?}", model.violations());
     }
 
@@ -811,10 +854,10 @@ mod tests {
         model.execute(0x2A, &[0, 0, 0, 1]);
         model.execute(0x2B, &[0, 0, 0, 1]);
         model.execute(0x2C, &[0x12, 0x34, 0x56]);
-        assert_eq!(model.pixel(0, 0), 0x123456);
+        assert_eq!(model.pixel(0, 0), 0x0012_3456);
         model.execute(0x3A, &[0x66]);
         model.execute(0x2C, &[0xFC, 0x00, 0x80]);
-        assert_eq!(model.pixel(0, 0), 0xFF0082);
+        assert_eq!(model.pixel(0, 0), 0x00FF_0082);
     }
 
     #[test]
@@ -855,12 +898,12 @@ mod tests {
         let color = model.pixel(0, 0);
         assert_eq!(model.visible_pixel(0, 0), color);
         model.execute(0x21, &[]);
-        assert_eq!(model.visible_pixel(0, 0), !color & 0xFFFFFF);
+        assert_eq!(model.visible_pixel(0, 0), !color & 0x00FF_FFFF);
         model.execute(0x20, &[]);
         model.execute(0x39, &[]);
-        assert_eq!(model.visible_pixel(0, 0), 0xFF0000);
+        assert_eq!(model.visible_pixel(0, 0), 0x00FF_0000);
         model.execute(0x23, &[]);
-        assert_eq!(model.visible_pixel(0, 0), 0xFFFFFF);
+        assert_eq!(model.visible_pixel(0, 0), 0x00FF_FFFF);
         model.execute(0x13, &[]);
         model.execute(0x28, &[]);
         assert_eq!(model.visible_pixel(0, 0), 0);
@@ -874,7 +917,7 @@ mod tests {
         model.execute(0x2A, &[0, 0, 0, 1]);
         model.execute(0x2B, &[0, 0, 0, 1]);
         model.execute(0x2C, &[0xF8, 0x00]);
-        assert_eq!(model.pixel(3, 3), 0x0000FF);
+        assert_eq!(model.pixel(3, 3), 0x0000_00FF);
     }
 
     #[test]
@@ -925,17 +968,19 @@ mod tests {
             &[0x02, 0x00, 0x2C, 0x00, 0x07, 0xE0],
         ] {
             model.spi_select();
-            transfer.iter().for_each(|&b| model.spi_byte(b));
+            for &byte in transfer {
+                model.spi_byte(byte);
+            }
             model.spi_deselect();
             model.advance_ns(10 * MS);
         }
-        assert_eq!(model.pixel(0, 0), 0x00FF00);
+        assert_eq!(model.pixel(0, 0), 0x0000_FF00);
         assert_eq!(model.commands(), [0x11, 0x3A, 0x2A, 0x2B, 0x2C]);
 
         model.spi_select();
-        [0x32, 0x00, 0x2C, 0x00]
-            .iter()
-            .for_each(|&b| model.spi_byte(b));
+        for byte in [0x32, 0x00, 0x2C, 0x00] {
+            model.spi_byte(byte);
+        }
         model.spi_deselect();
         assert_eq!(model.violations(), [Violation::InvalidFrame]);
     }

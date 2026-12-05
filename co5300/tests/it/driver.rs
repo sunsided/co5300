@@ -18,8 +18,13 @@ fn display(model: &RefCell<Co5300Model>) -> (Display<'_>, FakeDelay<'_>) {
 /// Resets and initializes the display; checks the datasheet's timing on the way.
 fn ready(model: &RefCell<Co5300Model>) -> (Display<'_>, FakeDelay<'_>) {
     let (mut display, mut delay) = display(model);
-    co5300::reset(&mut FakeReset::new(model), &mut delay).unwrap();
-    display.init(&mut delay, &[]).unwrap();
+    let reset = co5300::reset(&mut FakeReset::new(model), &mut delay);
+    assert_eq!(reset, Ok(()), "the fake reset pin never fails");
+    assert_eq!(
+        display.init(&mut delay, &[]),
+        Ok(()),
+        "init succeeds on the model"
+    );
     (display, delay)
 }
 
@@ -69,7 +74,11 @@ fn init_without_reset_breaks_the_timing() {
     let model = RefCell::new(Co5300Model::new(8, 8));
     let (mut display, mut delay) = display(&model);
     display.init(&mut delay, &[]).unwrap();
-    assert!(!model.borrow().violations().is_empty());
+    assert_ne!(
+        model.borrow().violations(),
+        [],
+        "init too soon after reset is a violation"
+    );
 }
 
 #[test]
@@ -93,7 +102,7 @@ fn framed_spi_init_and_draw() {
     assert!(m.is_display_on());
     assert_eq!(
         [m.pixel(2, 2), m.pixel(3, 2), m.pixel(2, 3), m.pixel(3, 3)],
-        [0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF]
+        [0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0x00FF_FFFF]
     );
 }
 
@@ -244,7 +253,7 @@ mod asynch {
 
         let m = model.borrow();
         assert_eq!(m.brightness(), 0x10);
-        assert_eq!(m.pixel(1, 0), 0xFF0000);
+        assert_eq!(m.pixel(1, 0), 0x00FF_0000);
     }
 
     #[test]

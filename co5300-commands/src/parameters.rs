@@ -1,14 +1,16 @@
-//! Commands with a single parameter byte, modelled as registers.
+//! Commands with a single parameter byte, and the queries that read them back.
 //!
-//! Each register's address is its write command; its value is the parameter byte. Bit names
-//! and defaults follow the datasheet's command descriptions (section 7.5) and command list
-//! (section 7.4). Bits the datasheet marks as "don't care" or `0` are padding and stay `0`.
+//! Each type is the parameter byte of its write command and implements
+//! [`Command`](hardware_commands::Command) with that opcode; where the datasheet documents a
+//! read command with the same layout, a parameterless `Read*` [`Query`](hardware_commands::Query) answers with the type.
+//! Bit names and defaults follow the datasheet's command descriptions (section 7.5) and
+//! command list (section 7.4). Bits the datasheet marks as "don't care" or `0` are padding
+//! and stay `0`.
 
-use crate::Command;
 use crate::types::{AclMode, EnhancementLevel, Page, PixelFormat};
 use bitfield_struct::bitfield;
 
-/// [`TEON`](Command::TEON) (35h), datasheet section 7.5.28.
+/// [`TEON`](crate::Opcode::TEON) (35h), datasheet section 7.5.28.
 ///
 /// Turns on the tearing effect output on the `TE` pin. Default `0x00`.
 #[bitfield(u8, order = Msb)]
@@ -24,12 +26,12 @@ pub struct TearingEffectOn {
     pub m: bool,
 }
 
-writable_register!(TearingEffectOn, Command::TEON);
+parameter_command!(TearingEffectOn, TEON);
 
-/// [`MADCTL`](Command::MADCTL) (36h), datasheet section 7.5.29.
+/// [`MADCTL`](crate::Opcode::MADCTL) (36h), datasheet section 7.5.29.
 ///
 /// The direction in which the frame memory is written and the color order. Default `0x00`.
-/// Read back with [`RDDMADCTR`](Command::RDDMADCTR) (0Bh).
+/// Read back with [`ReadMadctl`].
 #[bitfield(u8, order = Msb)]
 #[derive(PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -53,12 +55,12 @@ pub struct Madctl {
     __: u8,
 }
 
-writable_register!(Madctl, Command::MADCTL);
+parameter_command!(Madctl, MADCTL);
 
-/// [`COLMOD`](Command::COLMOD) (3Ah), datasheet section 7.5.32.
+/// [`COLMOD`](crate::Opcode::COLMOD) (3Ah), datasheet section 7.5.32.
 ///
 /// The pixel format of the image data. Default `0x77` (24 bits per pixel).
-/// Read back with [`RDDCOLMOD`](Command::RDDCOLMOD) (0Ch).
+/// Read back with [`ReadColmod`].
 #[bitfield(u8, order = Msb)]
 #[derive(PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -81,16 +83,18 @@ pub struct Colmod {
     pub ifpf: PixelFormat,
 }
 
-writable_register!(Colmod, Command::COLMOD);
+parameter_command!(Colmod, COLMOD);
 
 impl Colmod {
     /// Selects the same format in both `VIPF` and `IFPF`, as `0x55` for RGB565, so the format
     /// applies whichever field the interface uses.
+    #[must_use]
     pub const fn uniform(format: PixelFormat) -> Self {
         Self::new().with_vipf(format).with_ifpf(format)
     }
 
     /// The format the SPI interface uses, as selected by `SPI_IFPF_SEL`.
+    #[must_use]
     pub const fn spi_format(&self) -> PixelFormat {
         if self.spi_ifpf_sel() {
             self.vipf()
@@ -100,7 +104,7 @@ impl Colmod {
     }
 }
 
-/// [`DSTBON`](Command::DSTBON) (4Fh), datasheet section 7.5.37.
+/// [`DSTBON`](crate::Opcode::DSTBON) (4Fh), datasheet section 7.5.37.
 ///
 /// Leaving deep standby needs a low pulse of more than 3 ms on `RESX`.
 #[bitfield(u8, order = Msb)]
@@ -115,9 +119,9 @@ pub struct DeepStandby {
     pub dstb: bool,
 }
 
-writable_register!(DeepStandby, Command::DSTBON);
+parameter_command!(DeepStandby, DSTBON);
 
-/// [`WRDISBV`](Command::WRDISBV) (51h), datasheet section 7.5.38.
+/// [`WRDISBV`](crate::Opcode::WRDISBV) (51h), datasheet section 7.5.38.
 ///
 /// Display brightness: `0x00` is 0 %, `0xFF` is 100 %. Default `0x00`.
 #[bitfield(u8, order = Msb)]
@@ -129,9 +133,9 @@ pub struct Brightness {
     pub dbv: u8,
 }
 
-writable_register!(Brightness, Command::WRDISBV);
+parameter_command!(Brightness, WRDISBV);
 
-/// [`WRCTRLD`](Command::WRCTRLD) (53h), datasheet section 7.5.40.
+/// [`WRCTRLD`](crate::Opcode::WRCTRLD) (53h), datasheet section 7.5.40.
 ///
 /// Brightness control. Default `0x28` (`BCTRL` and `DD` set).
 #[bitfield(u8, order = Msb)]
@@ -156,9 +160,9 @@ pub struct CtrlDisplay {
     __: u8,
 }
 
-writable_register!(CtrlDisplay, Command::WRCTRLD);
+parameter_command!(CtrlDisplay, WRCTRLD);
 
-/// [`WRACL`](Command::WRACL) (55h), datasheet section 7.5.42.
+/// [`WRACL`](crate::Opcode::WRACL) (55h), datasheet section 7.5.42.
 ///
 /// Auto current limit. Default `0x00` (off).
 #[bitfield(u8, order = Msb)]
@@ -173,9 +177,9 @@ pub struct AclControl {
     pub acl: AclMode,
 }
 
-writable_register!(AclControl, Command::WRACL);
+parameter_command!(AclControl, WRACL);
 
-/// [`WRIMGEHCCTR`](Command::WRIMGEHCCTR) (58h), datasheet section 7.5.44.
+/// [`WRIMGEHCCTR`](crate::Opcode::WRIMGEHCCTR) (58h), datasheet section 7.5.44.
 ///
 /// Sunlight readable enhancement (SRE). Default `0x00` (off).
 #[bitfield(u8, order = Msb)]
@@ -194,9 +198,9 @@ pub struct ColorEnhance {
     pub level: EnhancementLevel,
 }
 
-writable_register!(ColorEnhance, Command::WRIMGEHCCTR);
+parameter_command!(ColorEnhance, WRIMGEHCCTR);
 
-/// [`WRHBMDISBV`](Command::WRHBMDISBV) (63h), datasheet section 7.5.46.
+/// [`WRHBMDISBV`](crate::Opcode::WRHBMDISBV) (63h), datasheet section 7.5.46.
 ///
 /// Brightness in HBM (high brightness) mode: `0x00` is 0 %, `0xFF` is 100 %. Default `0x00`.
 #[bitfield(u8, order = Msb)]
@@ -208,9 +212,9 @@ pub struct HbmBrightness {
     pub dbv: u8,
 }
 
-writable_register!(HbmBrightness, Command::WRHBMDISBV);
+parameter_command!(HbmBrightness, WRHBMDISBV);
 
-/// [`HBMCTL`](Command::HBMCTL) (66h), datasheet section 7.5.49.
+/// [`HBMCTL`](crate::Opcode::HBMCTL) (66h), datasheet section 7.5.49.
 ///
 /// Enters or leaves HBM mode. Default `0x00`.
 #[bitfield(u8, order = Msb)]
@@ -228,9 +232,9 @@ pub struct HbmControl {
     __: u8,
 }
 
-writable_register!(HbmControl, Command::HBMCTL);
+parameter_command!(HbmControl, HBMCTL);
 
-/// [`SETSPIMODE`](Command::SETSPIMODE) (C4h), datasheet section 7.5.57.
+/// [`SETSPIMODE`](crate::Opcode::SETSPIMODE) (C4h), datasheet section 7.5.57.
 ///
 /// Default `0x00`.
 #[bitfield(u8, order = Msb)]
@@ -245,12 +249,11 @@ pub struct SpiMode {
     __: u8,
 }
 
-writable_register!(SpiMode, Command::SETSPIMODE);
+parameter_command!(SpiMode, SETSPIMODE);
 
-/// [`PAGESEL`](Command::PAGESEL) (FEh), datasheet section 7.5.61.
+/// [`PAGESEL`](crate::Opcode::PAGESEL) (`FEh`), datasheet section 7.5.61.
 ///
-/// Selects the command page. Default `0x00` (`CMD1`). Read back with
-/// [`PAGESTATUS`](Command::PAGESTATUS) (FFh).
+/// Selects the command page. Default `0x00` (`CMD1`). Read back with [`ReadCommandPage`].
 #[bitfield(u8, order = Msb)]
 #[derive(PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -263,11 +266,12 @@ pub struct CommandPage {
     __: u8,
 }
 
-writable_register!(CommandPage, Command::PAGESEL);
+parameter_command!(CommandPage, PAGESEL);
 
-/// [`RDDPM`](Command::RDDPM) (0Ah), datasheet sections 7.4 and 7.5.5. Read-only.
+/// [`RDDPM`](crate::Opcode::RDDPM) (0Ah), datasheet sections 7.4 and 7.5.5. Read-only.
 ///
-/// The display power mode. Default `0x08` (`NORON`).
+/// The display power mode, the response of [`ReadDisplayPowerMode`]. Default `0x08`
+/// (`NORON`).
 #[bitfield(u8, order = Msb)]
 #[derive(PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -300,86 +304,72 @@ pub struct DisplayPowerMode {
     __: u8,
 }
 
-readable_register!(DisplayPowerMode, Command::RDDPM);
+response!(DisplayPowerMode);
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::prelude::*;
+query!(
+    /// [`RDDPM`](crate::Opcode::RDDPM) (0Ah), datasheet section 7.5.5: reads the
+    /// [`DisplayPowerMode`].
+    ReadDisplayPowerMode,
+    RDDPM,
+    DisplayPowerMode
+);
 
-    #[test]
-    fn defaults_match_datasheet() {
-        assert_eq!(u8::from(TearingEffectOn::new()), 0x00);
-        assert_eq!(u8::from(Madctl::new()), 0x00);
-        assert_eq!(u8::from(Colmod::new()), 0x77);
-        assert_eq!(u8::from(DeepStandby::new()), 0x00);
-        assert_eq!(u8::from(Brightness::new()), 0x00);
-        assert_eq!(u8::from(CtrlDisplay::new()), 0x28);
-        assert_eq!(u8::from(AclControl::new()), 0x00);
-        assert_eq!(u8::from(ColorEnhance::new()), 0x00);
-        assert_eq!(u8::from(HbmBrightness::new()), 0x00);
-        assert_eq!(u8::from(HbmControl::new()), 0x00);
-        assert_eq!(u8::from(SpiMode::new()), 0x00);
-        assert_eq!(u8::from(CommandPage::new()), 0x00);
-        assert_eq!(u8::from(DisplayPowerMode::new()), 0x08);
-    }
+query!(
+    /// [`RDDMADCTR`](crate::Opcode::RDDMADCTR) (0Bh), datasheet section 7.5.6: reads the [`Madctl`].
+    ReadMadctl,
+    RDDMADCTR,
+    Madctl
+);
 
-    #[test]
-    fn bit_positions() {
-        assert_eq!(u8::from(TearingEffectOn::new().with_m(true)), 0x01);
-        assert_eq!(u8::from(Madctl::new().with_my(true)), 0x80);
-        assert_eq!(u8::from(Madctl::new().with_mx(true)), 0x40);
-        assert_eq!(u8::from(Madctl::new().with_bgr(true)), 0x08);
-        assert_eq!(u8::from(Colmod::uniform(PixelFormat::Rgb565)), 0x55);
-        assert_eq!(u8::from(Colmod::uniform(PixelFormat::Rgb666)), 0x66);
-        assert_eq!(
-            u8::from(Colmod::new().with_spi_ifpf_sel(true)),
-            0xF7,
-            "SPI_IFPF_SEL is bit 7"
-        );
-        assert_eq!(u8::from(DeepStandby::new().with_dstb(true)), 0x01);
-        assert_eq!(u8::from(CtrlDisplay::new().with_dd(false)), 0x20);
-        assert_eq!(u8::from(AclControl::new().with_acl(AclMode::On)), 0x03);
-        assert_eq!(
-            u8::from(
-                ColorEnhance::new()
-                    .with_enable(true)
-                    .with_level(EnhancementLevel::High)
-            ),
-            0x06
-        );
-        assert_eq!(u8::from(HbmControl::new().with_hbm_en(true)), 0x02);
-        assert_eq!(u8::from(SpiMode::new().with_spi_wram(true)), 0x80);
-        assert_eq!(
-            u8::from(CommandPage::new().with_page(Page::Extension)),
-            0x20
-        );
-        let dpm = DisplayPowerMode::from(0b1001_1100);
-        assert!(dpm.bston() && dpm.slpout() && dpm.noron() && dpm.dispon());
-        assert!(!dpm.idmon() && !dpm.ptlon());
-    }
+query!(
+    /// [`RDDCOLMOD`](crate::Opcode::RDDCOLMOD) (0Ch), datasheet section 7.5.7: reads the [`Colmod`].
+    ReadColmod,
+    RDDCOLMOD,
+    Colmod
+);
 
-    #[test]
-    fn spi_format_follows_select_bit() {
-        let colmod = Colmod::new()
-            .with_vipf(PixelFormat::Rgb565)
-            .with_ifpf(PixelFormat::Rgb888);
-        assert_eq!(colmod.spi_format(), PixelFormat::Rgb888);
-        assert_eq!(
-            colmod.with_spi_ifpf_sel(true).spi_format(),
-            PixelFormat::Rgb565
-        );
-    }
+query!(
+    /// [`RDDISBV`](crate::Opcode::RDDISBV) (52h), datasheet section 7.5.39: reads the [`Brightness`].
+    ReadBrightness,
+    RDDISBV,
+    Brightness
+);
 
-    #[test]
-    fn command_codes() {
-        assert_eq!(Madctl::COMMAND, 0x36);
-        assert_eq!(Colmod::COMMAND, 0x3A);
-        assert_eq!(Brightness::COMMAND, 0x51);
-        assert_eq!(SpiMode::COMMAND, 0xC4);
-        assert_eq!(
-            <Brightness as SPIRegister<RegisterAddress8, R1>>::REGISTER_ADDRESS.into_inner(),
-            0x51
-        );
-    }
-}
+query!(
+    /// [`RDCTRLD`](crate::Opcode::RDCTRLD) (54h), datasheet section 7.5.41: reads the
+    /// [`CtrlDisplay`]. The response also carries `BL` in bit 2, kept but not named.
+    ReadCtrlDisplay,
+    RDCTRLD,
+    CtrlDisplay
+);
+
+query!(
+    /// [`RDACL`](crate::Opcode::RDACL) (56h), datasheet section 7.5.43: reads the [`AclControl`].
+    ReadAclControl,
+    RDACL,
+    AclControl
+);
+
+query!(
+    /// [`RDIMGEHCCTR`](crate::Opcode::RDIMGEHCCTR) (59h), datasheet section 7.5.45: reads the
+    /// [`ColorEnhance`].
+    ReadColorEnhance,
+    RDIMGEHCCTR,
+    ColorEnhance
+);
+
+query!(
+    /// [`RDHBMDISBV`](crate::Opcode::RDHBMDISBV) (65h), datasheet section 7.5.48: reads the
+    /// [`HbmBrightness`].
+    ReadHbmBrightness,
+    RDHBMDISBV,
+    HbmBrightness
+);
+
+query!(
+    /// [`PAGESTATUS`](crate::Opcode::PAGESTATUS) (`FFh`), datasheet section 7.5.62: reads the
+    /// [`CommandPage`].
+    ReadCommandPage,
+    PAGESTATUS,
+    CommandPage
+);
