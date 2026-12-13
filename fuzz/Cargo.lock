@@ -39,7 +39,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "co5300"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "co5300-commands",
  "embedded-hal",
@@ -47,7 +47,7 @@ dependencies = [
 
 [[package]]
 name = "co5300-commands"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bitfield-struct",
  "hardware-commands",
@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "co5300-sim"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "co5300-commands",
  "fake-bus",
@@ -87,9 +87,9 @@ dependencies = [
 
 [[package]]
 name = "fake-bus"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5408a3d2eb43d2cc17cc14944644f52ad528bf57466506085d2bba8e9be09feb"
+checksum = "a9da4611ceee916ac8ad9fa6754546fbbccf173ec6dcf4d3e5c24de4df907029"
 dependencies = [
  "embedded-hal",
  "embedded-hal-async",
