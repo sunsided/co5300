@@ -26,24 +26,31 @@ The driver speaks CO5300 commands through an `Interface` trait with two methods,
   (an example adapter is in the crate documentation).
 
 ```rust
-# use core::cell::RefCell;
-# use co5300_sim::{Co5300Model, FakeDc, FakeDelay, FakeReset, FakeSpi};
-# let model = RefCell::new(Co5300Model::new(410, 502));
-# let (spi, dc) = (FakeSpi::new(&model), FakeDc::new(&model));
-# let (mut rst, mut delay) = (FakeReset::new(&model), FakeDelay::new(&model));
-# let rows = [0xF8, 0x00].repeat(410 * 2);
-# let more = rows.clone();
-use co5300::{Co5300, Config, SpiInterface};
+use co5300::{Co5300, Config, Error, SpiError, SpiInterface};
+use embedded_hal::{delay::DelayNs, digital::OutputPin, spi::SpiDevice};
 
-let mut display = Co5300::new(SpiInterface::new(spi, dc), Config::new(410, 502));
-co5300::reset(&mut rst, &mut delay).unwrap();
-display.init(&mut delay, &[])?; // panel-specific commands go in the slice
+fn draw<SPI, DC, RST, D>(
+    spi: SPI,
+    dc: DC,
+    rst: &mut RST,
+    delay: &mut D,
+) -> Result<(), Error<SpiError<SPI::Error, DC::Error>>>
+where
+    SPI: SpiDevice,
+    DC: OutputPin,
+    RST: OutputPin,
+    D: DelayNs,
+{
+    let mut display = Co5300::new(SpiInterface::new(spi, dc), Config::new(410, 502));
+    co5300::reset(rst, delay).expect("reset pin");
+    display.init(delay, &[])?; // panel-specific commands go in the slice
 
-display.set_window(0, 0, 410, 2)?;
-display.write_pixels(&rows)?;          // RAMWR
-display.write_pixels_continue(&more)?; // RAMWRC
-display.set_brightness(0x80)?;
-# Ok::<(), co5300::Error<co5300::SpiError<embedded_hal::spi::ErrorKind, core::convert::Infallible>>>(())
+    let red = [[0xF8_u8, 0x00]; 410]; // one row of RGB565 pixels
+    display.set_window(0, 0, 410, 2)?;
+    display.write_pixels(red.as_flattened())?;          // RAMWR
+    display.write_pixels_continue(red.as_flattened())?; // RAMWRC
+    display.set_brightness(0x80)
+}
 ```
 
 With the `embedded-graphics` feature, the driver is a `DrawTarget<Color = Rgb565>` that
